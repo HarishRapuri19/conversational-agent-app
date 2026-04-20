@@ -5,38 +5,32 @@ from dotenv import load_dotenv
 from typing import Dict, Any, Tuple
 import logging
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.core import Config
 from databricks.sdk.service.dashboards import GenieFeedbackRating
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
 logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-# Load environment variables
-DATABRICKS_HOST = os.environ.get("DATABRICKS_HOST")
-
 class GenieClient:
-    def __init__(self, host: str, space_id: str, token: str):
-        self.host = host
+    def __init__(self, space_id: str):
         self.space_id = space_id
-        self.token = token
+        logger.info(f"Initializing GenieClient for space: {space_id}")
         
-        # Configure SDK with retry settings and explicit PAT auth
-        config = Config(
-            host=f"https://{host}",
-            token=token,
-            auth_type="pat",  # Explicitly set authentication type to PAT
-            retry_timeout_seconds=300,  # 5 minutes total retry timeout
-            max_retries=5,              # Maximum number of retries
-            retry_delay_seconds=2,      # Initial delay between retries
-            retry_backoff_factor=2      # Exponential backoff factor
-        )
-        
-        self.client = WorkspaceClient(config=config)
+        # Use default authentication - will auto-detect OAuth credentials in app context
+        # Databricks Apps automatically inject OAuth credentials via environment variables:
+        # - DATABRICKS_HOST
+        # - DATABRICKS_CLIENT_ID  
+        # - DATABRICKS_CLIENT_SECRET
+        self.client = WorkspaceClient()
     
     def start_conversation(self, question: str) -> Dict[str, Any]:
         """Start a new conversation with the given question"""
+        logger.info(f"Starting new conversation with question: {question[:100]}...")
         response = self.client.genie.start_conversation(
             space_id=self.space_id,
             content=question
@@ -48,6 +42,7 @@ class GenieClient:
     
     def send_message(self, conversation_id: str, message: str) -> Dict[str, Any]:
         """Send a follow-up message to an existing conversation"""
+        logger.info(f"Sending follow-up message to conversation {conversation_id}")
         response = self.client.genie.create_message(
             space_id=self.space_id,
             conversation_id=conversation_id,
@@ -112,13 +107,22 @@ class GenieClient:
         """
         Wait for a message to reach a terminal state (COMPLETED, ERROR, etc.).
         """
+        logger.info(f"Waiting for message {message_id} to complete...")
         start_time = time.time()
+        poll_count = 0
         
         while time.time() - start_time < timeout:
             message = self.get_message(conversation_id, message_id)
             status = message.get("status")
+            poll_count += 1
+            
+            if poll_count % 10 == 0:  # Log every 10 polls
+                elapsed = time.time() - start_time
+                logger.info(f"Still waiting... Status: {status}, Elapsed: {elapsed:.1f}s")
             
             if status in ["COMPLETED", "ERROR", "FAILED"]:
+                elapsed = time.time() - start_time
+                logger.info(f"Message completed with status {status} after {elapsed:.1f}s")
                 return message
                 
             time.sleep(poll_interval)
@@ -140,16 +144,12 @@ class GenieClient:
         response = self.client.genie.get_space(space_id=space_id)
         return response.as_dict()
     
-def start_new_conversation(question: str, token: str, space_id: str) -> Tuple[str | None, Dict[str, Any]]:
+def start_new_conversation(question: str, space_id: str) -> Tuple[str | None, Dict[str, Any]]:
     """
     Start a new conversation with Genie.
     Returns: (conversation_id, response_dict)
     """
-    client = GenieClient(
-        host=DATABRICKS_HOST,
-        space_id=space_id,
-        token=token
-    )
+    client = GenieClient(space_id=space_id)
 
     try:
         # Start a new conversation
@@ -167,6 +167,7 @@ def start_new_conversation(question: str, token: str, space_id: str) -> Tuple[st
         return conversation_id, result
 
     except Exception as e:
+        logger.error(f"Error in start_new_conversation: {str(e)}", exc_info=True)
         return None, {
             "text_response": f"Sorry, an error occurred: {str(e)}. Please try again.",
             "sql_query": None, "sql_description": None,
@@ -175,17 +176,13 @@ def start_new_conversation(question: str, token: str, space_id: str) -> Tuple[st
             "message_id": None,
         }
 
-def continue_conversation(conversation_id: str, question: str, token: str, space_id: str) -> Dict[str, Any]:
+def continue_conversation(conversation_id: str, question: str, space_id: str) -> Dict[str, Any]:
     """
     Send a follow-up message in an existing conversation.
     Returns: response_dict
     """
     logger.info(f"Continuing conversation {conversation_id} with question: {question[:30]}...")
-    client = GenieClient(
-        host=DATABRICKS_HOST,
-        space_id=space_id,
-        token=token
-    )
+    client = GenieClient(space_id=space_id)
 
     try:
         # Send follow-up message in existing conversation
@@ -318,21 +315,22 @@ def process_genie_response(client, conversation_id, message_id, complete_message
 
     return result
 
-def genie_query(question: str, token: str, space_id: str, conversation_id: str | None = None) -> Tuple[str | None, Dict[str, Any]]:
+def genie_query(question: str, space_id: str, conversation_id: str | None = None, token: str = None) -> Tuple[str | None, Dict[str, Any]]:
     """
     Main entry point for querying Genie.
+    Note: token parameter is kept for backward compatibility but is ignored.
     Returns: (conversation_id, response_dict)
     """
     try:
         if conversation_id:
-            result = continue_conversation(conversation_id, question, token, space_id)
+            result = continue_conversation(conversation_id, question, space_id)
             return conversation_id, result
         else:
-            conversation_id, result = start_new_conversation(question, token, space_id)
+            conversation_id, result = start_new_conversation(question, space_id)
             return conversation_id, result
 
     except Exception as e:
-        logger.error(f"Error in conversation: {str(e)}. Please try again.")
+        logger.error(f"Error in genie_query: {str(e)}", exc_info=True)
         return None, {
             "text_response": f"Sorry, an error occurred: {str(e)}. Please try again.",
             "sql_query": None, "sql_description": None,
@@ -341,18 +339,15 @@ def genie_query(question: str, token: str, space_id: str, conversation_id: str |
             "message_id": None,
         }
 
-def send_feedback(conversation_id: str, message_id: str, rating: str, token: str, space_id: str) -> bool:
+def send_feedback(conversation_id: str, message_id: str, rating: str, space_id: str, token: str = None) -> bool:
     """
     Send thumbs up/down feedback for a Genie message.
     rating: "POSITIVE" or "NEGATIVE"
+    Note: token parameter is kept for backward compatibility but is ignored.
     Returns True on success, False on failure.
     """
     try:
-        client = GenieClient(
-            host=DATABRICKS_HOST,
-            space_id=space_id,
-            token=token
-        )
+        client = GenieClient(space_id=space_id)
         client.send_feedback(conversation_id, message_id, rating)
         return True
     except Exception as e:

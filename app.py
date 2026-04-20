@@ -18,12 +18,25 @@ from databricks.sdk.service.serving import ChatMessage, ChatMessageRole
 from databricks.sdk.config import Config
 load_dotenv()
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+# Configure comprehensive logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
 logger = logging.getLogger(__name__)
 
 # Get the Genie space ID from environment variable
 GENIE_SPACE_ID = os.environ.get("GENIE_SPACE")
+
+# Log application startup
+logger.info("=" * 60)
+logger.info("CONVERSATIONAL AGENT APPLICATION STARTING")
+logger.info("=" * 60)
+logger.info(f"Genie Space ID: {GENIE_SPACE_ID or 'NOT SET'}")
+logger.info(f"Serving Endpoint: {os.environ.get('SERVING_ENDPOINT_NAME', 'NOT SET')}")
+logger.info(f"Databricks Host: {os.environ.get('DATABRICKS_HOST', 'NOT SET')}")
+logger.info("=" * 60)
 
 # Create Dash app
 app = dash.Dash(
@@ -40,8 +53,454 @@ app.index_string = '''
 <html>
     <head>
         {%metas%}
-        <title>Conversational app</title>
+        <title>Conversational Agent</title>
         {%css%}
+        <style>
+            /* Databricks Theme Colors */
+            :root {
+                --db-primary: #FF3621;
+                --db-primary-hover: #E52E1A;
+                --db-secondary: #00A972;
+                --db-blue: #1B3139;
+                --db-light-blue: #E8F4FD;
+                --db-gray-50: #F8F9FA;
+                --db-gray-100: #F1F3F4;
+                --db-gray-200: #E8EAED;
+                --db-gray-300: #DADCE0;
+                --db-gray-700: #5F6368;
+                --db-gray-900: #202124;
+                --db-white: #FFFFFF;
+                --db-shadow: 0 1px 2px 0 rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15);
+                --db-shadow-lg: 0 2px 4px -1px rgba(0,0,0,0.2), 0 4px 5px 0 rgba(0,0,0,0.14), 0 1px 10px 0 rgba(0,0,0,0.12);
+            }
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            body {
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+                background: var(--db-gray-50);
+                color: var(--db-gray-900);
+            }
+            .top-nav {
+                background: var(--db-white);
+                border-bottom: 1px solid var(--db-gray-200);
+                height: 64px;
+                display: flex;
+                align-items: center;
+                padding: 0 24px;
+                box-shadow: var(--db-shadow);
+                position: sticky;
+                top: 0;
+                z-index: 1000;
+            }
+            
+            .nav-button {
+                background: none;
+                border: none;
+                padding: 8px 12px;
+                cursor: pointer;
+                border-radius: 8px;
+                transition: background 0.2s;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                line-height: 1;
+            }
+            .nav-button:hover { background: var(--db-gray-100); }
+            .nav-left {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+            }
+            .new-chat-button {
+                background: none;
+                border: none;
+                padding: 8px 12px;
+                cursor: pointer;
+                border-radius: 8px;
+                transition: background 0.2s;
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                font-size: 14px;
+            }
+            .new-chat-button:hover { background: var(--db-gray-100); }
+            #sidebar-new-chat-button {
+                display: none;
+            }
+            .new-chat-text {
+                color: var(--db-gray-900);
+                font-weight: 500;
+            }
+            .nav-button span {
+                text-decoration: none !important;
+                border: none !important;
+                outline: none !important;
+                line-height: 1;
+            }
+            .user-avatar {
+                width: 36px;
+                height: 36px;
+                border-radius: 50%;
+                background: var(--db-primary);
+                color: var(--db-white);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-weight: 600;
+                font-size: 14px;
+            }
+            .sidebar {
+                position: fixed;
+                left: -300px;
+                top: 64px;
+                width: 280px;
+                height: calc(100vh - 64px);
+                background: var(--db-white);
+                border-right: 1px solid var(--db-gray-200);
+                transition: left 0.3s ease;
+                z-index: 999;
+                overflow-y: auto;
+                box-shadow: var(--db-shadow-lg);
+            }
+            .sidebar.open { left: 0; }
+            .sidebar-header {
+                padding: 20px 16px;
+                border-bottom: 1px solid var(--db-gray-200);
+                font-size: 14px;
+                font-weight: 600;
+                color: var(--db-gray-700);
+            }
+            .chat-list { padding: 8px; }
+            .chat-item {
+                padding: 12px;
+                margin: 4px 0;
+                border-radius: 8px;
+                cursor: pointer;
+                font-size: 14px;
+                color: var(--db-gray-900);
+                transition: background 0.2s;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .chat-item:hover { background: var(--db-gray-100); }
+            .chat-item.active {
+                background: var(--db-light-blue);
+                color: var(--db-primary);
+                font-weight: 500;
+            }
+            .chat-container {
+                max-width: 1000px;
+                margin: 0 auto;
+                padding: 32px 24px 200px;
+                min-height: calc(100vh - 64px);
+            }
+            .welcome-container {
+                text-align: center;
+                padding: 60px 24px 400px 24px;
+                animation: fadeIn 0.5s ease;
+            }
+            .welcome-container.hidden { display: none; }
+            @keyframes fadeIn {
+                from { opacity: 0; transform: translateY(20px); }
+                to { opacity: 1; transform: translateY(0); }
+            }
+            .genie-logo-container-header { margin-bottom: 24px; }
+            .genie-logo {
+                width: 64px;
+                height: 64px;
+                margin: 0 auto;
+                background: linear-gradient(135deg, var(--db-primary) 0%, var(--db-secondary) 100%);
+                border-radius: 16px;
+                box-shadow: var(--db-shadow-lg);
+            }
+            .welcome-message {
+                font-size: 32px;
+                font-weight: 700;
+                color: var(--db-blue);
+                margin-bottom: 16px;
+                line-height: 1.3;
+            }
+            .welcome-message-description {
+                font-size: 16px;
+                color: var(--db-gray-700);
+                margin-bottom: 48px;
+                line-height: 1.6;
+                max-width: 600px;
+                margin-left: auto;
+                margin-right: auto;
+            }
+            .suggestion-buttons {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+                gap: 16px;
+                max-width: 800px;
+                margin: 0 auto;
+            }
+            .suggestion-button {
+                background: var(--db-white);
+                border: 1px solid var(--db-gray-300);
+                border-radius: 12px;
+                padding: 20px;
+                text-align: left;
+                cursor: pointer;
+                transition: all 0.2s ease;
+                box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+                display: flex;
+                align-items: flex-start;
+                gap: 12px;
+            }
+            .suggestion-button:hover {
+                border-color: var(--db-primary);
+                box-shadow: var(--db-shadow-lg);
+                transform: translateY(-2px);
+            }
+            .suggestion-icon {
+                width: 20px;
+                height: 20px;
+                min-width: 20px;
+                background: var(--db-light-blue);
+                border-radius: 6px;
+            }
+            .suggestion-icon::before {
+                content: "→";
+                color: var(--db-primary);
+                font-weight: bold;
+            }
+            .suggestion-text {
+                font-size: 14px;
+                line-height: 1.5;
+                color: var(--db-gray-900);
+            }
+            .chat-messages { margin-bottom: 24px; }
+            .message {
+                margin-bottom: 24px;
+                animation: slideIn 0.3s ease;
+            }
+            @keyframes slideIn {
+                from { opacity: 0; transform: translateY(10px); }
+                to { opacity: 1; transform: translateY(0); }
+            }
+            .user-message {
+                background: var(--db-white);
+                border: 1px solid var(--db-gray-200);
+                border-radius: 12px;
+                padding: 20px;
+                box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+            }
+            .bot-message {
+                background: var(--db-white);
+                border: 1px solid var(--db-gray-200);
+                border-radius: 12px;
+                padding: 24px;
+                box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+            }
+            .user-info {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                margin-bottom: 12px;
+            }
+            .model-name {
+                font-weight: 600;
+                font-size: 14px;
+                color: var(--db-gray-900);
+            }
+            .message-text {
+                font-size: 15px;
+                line-height: 1.6;
+                color: var(--db-gray-900);
+            }
+            .thinking-indicator {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                color: var(--db-gray-700);
+                font-size: 14px;
+            }
+            .spinner {
+                width: 20px;
+                height: 20px;
+                border: 2px solid var(--db-gray-300);
+                border-top-color: var(--db-primary);
+                border-radius: 50%;
+                animation: spin 0.8s linear infinite;
+            }
+            @keyframes spin { to { transform: rotate(360deg); } }
+            .sql-description {
+                background: var(--db-light-blue);
+                border-left: 4px solid var(--db-primary);
+                padding: 16px;
+                border-radius: 8px;
+                margin: 16px 0;
+                font-size: 14px;
+            }
+            .sql-description-label {
+                font-weight: 600;
+                color: var(--db-primary);
+            }
+            .toggle-query-button {
+                background: var(--db-gray-100);
+                border: 1px solid var(--db-gray-300);
+                padding: 10px 16px;
+                border-radius: 8px;
+                cursor: pointer;
+                font-size: 13px;
+                font-weight: 500;
+                color: var(--db-gray-900);
+                transition: all 0.2s;
+                margin: 16px 0;
+            }
+            .toggle-query-button:hover {
+                background: var(--db-gray-200);
+                border-color: var(--db-gray-700);
+            }
+            .query-code-container {
+                margin: 16px 0;
+                border-radius: 8px;
+                overflow: hidden;
+                border: 1px solid var(--db-gray-300);
+            }
+            .query-code-container.hidden { display: none; }
+            .sql-pre {
+                background: var(--db-blue);
+                color: #E8F4FD;
+                padding: 20px;
+                margin: 0;
+                overflow-x: auto;
+                font-size: 13px;
+                line-height: 1.6;
+            }
+            .sql-code { font-family: 'Consolas', 'Monaco', 'Courier New', monospace; }
+            .fixed-input-wrapper {
+                position: fixed;
+                bottom: 0;
+                left: 0;
+                right: 0;
+                background: var(--db-white);
+                border-top: 1px solid var(--db-gray-200);
+                padding: 20px;
+                box-shadow: 0 -2px 10px rgba(0,0,0,0.05);
+                z-index: 100;
+            }
+            .fixed-input-container {
+                max-width: 1000px;
+                margin: 0 auto;
+                display: flex;
+                gap: 12px;
+                align-items: center;
+                position: relative;
+            }
+            .chat-input {
+                flex: 1;
+                padding: 14px 20px;
+                border: 2px solid var(--db-gray-300);
+                border-radius: 12px;
+                font-size: 15px;
+                transition: all 0.2s;
+                background: var(--db-white);
+            }
+            .chat-input:focus {
+                outline: none;
+                border-color: var(--db-primary);
+                box-shadow: 0 0 0 3px rgba(255, 54, 33, 0.1);
+            }
+            .chat-input::placeholder { color: var(--db-gray-700); }
+            .send-button {
+                width: 48px;
+                height: 48px;
+                background: var(--db-primary);
+                border: none;
+                border-radius: 12px;
+                cursor: pointer;
+                transition: all 0.2s;
+                position: relative;
+                flex-shrink: 0;
+            }
+            .send-button::after {
+                content: "→";
+                color: var(--db-white);
+                font-size: 20px;
+                font-weight: bold;
+                position: absolute;
+                top: 50%;
+                left: 50%;
+                transform: translate(-50%, -50%);
+            }
+            .send-button:hover {
+                background: var(--db-primary-hover);
+                transform: scale(1.05);
+            }
+            .send-button:disabled {
+                background: var(--db-gray-300);
+                cursor: not-allowed;
+                transform: none;
+            }
+            .disclaimer-fixed {
+                text-align: center;
+                font-size: 12px;
+                color: var(--db-gray-700);
+                margin-top: 12px;
+            }
+            @media (max-width: 768px) {
+                .suggestion-buttons { grid-template-columns: 1fr; }
+                .chat-container { padding: 24px 16px 140px; }
+                .welcome-message { font-size: 24px; }
+                .welcome-message-description { font-size: 14px; }
+            }
+            ::-webkit-scrollbar { width: 8px; height: 8px; }
+            ::-webkit-scrollbar-track { background: var(--db-gray-100); }
+            ::-webkit-scrollbar-thumb {
+                background: var(--db-gray-300);
+                border-radius: 4px;
+            }
+            ::-webkit-scrollbar-thumb:hover { background: var(--db-gray-700); }
+        
+            .app-footer {
+                background: var(--db-white);
+                border-top: 1px solid var(--db-gray-200);
+                padding: 24px;
+                text-align: center;
+                font-size: 14px;
+                color: var(--db-gray-700);
+                position: relative;
+                margin-top: 60px;
+                margin-bottom: 0;
+                width: 100%;
+            }
+            .footer-text {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 8px;
+            }
+            .footer-heart {
+                color: var(--db-primary);
+                font-size: 16px;
+                animation: heartbeat 1.5s ease-in-out infinite;
+            }
+            @keyframes heartbeat {
+                0%, 100% { transform: scale(1); }
+                25% { transform: scale(1.1); }
+            }
+            .footer-name {
+                color: var(--db-gray-900);
+                font-weight: 600;
+            }
+            .footer-separator {
+                color: var(--db-gray-700);
+                margin: 0 8px;
+            }
+            .footer-link {
+                color: var(--db-primary);
+                text-decoration: none;
+                font-weight: 600;
+                transition: opacity 0.2s;
+            }
+            .footer-link:hover {
+                opacity: 0.8;
+                text-decoration: underline;
+            }
+        </style>
     </head>
     <body>
         {%app_entry%}
@@ -69,13 +528,13 @@ app.layout = html.Div([
                 # Nav left
                 html.Div([
                     html.Button([
-                        html.Img(src="assets/menu_icon.svg", className="menu-icon")
+                        html.Span("☰", style={"fontSize": "20px", "fontWeight": "bold"})
                     ], id="sidebar-toggle", className="nav-button"),
                     html.Button([
-                        html.Img(src="assets/plus_icon.svg", className="new-chat-icon")
+                        html.Span("+", style={"fontSize": "24px", "fontWeight": "bold"})
                     ], id="new-chat-button", className="nav-button",disabled=False),
                     html.Button([
-                        html.Img(src="assets/plus_icon.svg", className="new-chat-icon"),
+                        html.Span("+", style={"fontSize": "20px", "fontWeight": "bold", "marginRight": "8px"}),
                         html.Div("New chat", className="new-chat-text")
                     ], id="sidebar-new-chat-button", className="new-chat-button",disabled=False)
                 ], id="nav-left", className="nav-left"),
@@ -89,9 +548,6 @@ app.layout = html.Div([
                 ], id="sidebar", className="sidebar")
             ], id="left-component", className="left-component"),
             
-            html.Div([
-                html.Div("Conversational Agent", id="logo-container", className="logo-container")
-            ], className="nav-center"),
             html.Div([
                 html.Div("Y", id="top-nav-avatar", className="user-avatar"),
             ], className="nav-right")
@@ -145,7 +601,28 @@ app.layout = html.Div([
                     
                     # Chat messages
                     html.Div([], id="chat-messages", className="chat-messages"),
+
+                    # Footer
+                    html.Div([
+                        html.Div([
+                            html.Span("Developed with "),
+                            html.Span("♥", className="footer-heart"),
+                            html.Span(" by "),
+                            html.Span("Harish Rapuri", className="footer-name"),
+                            html.Span(" | ", className="footer-separator"),
+                            html.A("LinkedIn",
+                                   href="https://www.linkedin.com/in/harishhrapuri",
+                                   target="_blank",
+                                   className="footer-link"),
+                            html.Span(" | ", className="footer-separator"),
+                            html.A("GitHub",
+                                   href="https://github.com/HarishRapuri19",
+                                   target="_blank",
+                                   className="footer-link")
+                        ], className="footer-text")
+                    ], className="app-footer"),
                 ], id="chat-content", className="chat-content"),
+
                 
                 # Input area
                 html.Div([
@@ -171,8 +648,9 @@ app.layout = html.Div([
                     html.Div("Always review the accuracy of responses.", className="disclaimer-fixed")
                 ], id="fixed-input-wrapper", className="fixed-input-wrapper"),
             ], id="chat-container", className="chat-container"),
-        ], id="main-content", className="main-content"),
         
+        ], id="main-content", className="main-content"),
+
         html.Div(id='dummy-output'),
         html.Div(id='dummy-insight-scroll'),
         dcc.Store(id="chat-trigger", data={"trigger": False, "message": ""}),
@@ -186,7 +664,9 @@ app.layout = html.Div([
 chat_history = []
 
 def get_user_info_from_headers():
-    """Extract user information from request headers"""
+    
+    logger.info("Extracting user info from headers")
+    
     try:
         username = request.headers.get("X-Forwarded-Preferred-Username", "").split("@")[0]
         username = username.split(".")
@@ -195,11 +675,13 @@ def get_user_info_from_headers():
 
         if username:
             initial = username[0].upper()
+            logger.info(f"User identified: {username} (initial: {initial})")
             return {"initial": initial, "username": username}
         else:
             return {"initial": "Y", "username": "You"}
     except Exception as e:
         logger.warning(f"Failed to extract user info from headers: {str(e)}")
+        logger.info("Using default user info")
         return {"initial": "Y", "username": "You"}
 
 def format_sql_query(sql_query):
@@ -235,6 +717,8 @@ def call_llm_for_insights(df, prompt=None):
     full_prompt = f"{prompt}Table data:\n{csv_data}"
     # Call OpenAI (replace with your own LLM provider as needed)
     try:
+        logger.info("Generating insights from DataFrame")
+        logger.info(f"DataFrame shape: {df.shape[0]} rows x {df.shape[1]} columns")
         headers = request.headers
         user_token = headers.get('X-Forwarded-Access-Token')
         config = Config(
@@ -251,8 +735,10 @@ def call_llm_for_insights(df, prompt=None):
             os.getenv("SERVING_ENDPOINT_NAME"),
             messages=[ChatMessage(content=full_prompt, role=ChatMessageRole.USER)],
         )
+        logger.info("Insights generated successfully")
         return response.choices[0].message.content
     except Exception as e:
+        logger.error(f"Error generating insights: {str(e)}")
         return f"Error generating insights: {str(e)}"
     
 
@@ -298,8 +784,11 @@ def initialize_user_info(_):
 def handle_all_inputs(s1_clicks, s2_clicks, s3_clicks, s4_clicks, send_clicks, submit_clicks,
                      s1_text, s2_text, s3_text, s4_text, input_value, current_messages,
                      welcome_class, current_chat_list, chat_history, session_data, user_info):
+    logger.info("=" * 60)
+    logger.info("NEW USER INPUT RECEIVED")
     ctx = callback_context
     if not ctx.triggered:
+        logger.debug("No trigger detected, returning no_update")
         return [no_update] * 8
 
     trigger_id = ctx.triggered[0]["prop_id"].split(".")[0]
@@ -315,11 +804,16 @@ def handle_all_inputs(s1_clicks, s2_clicks, s3_clicks, s4_clicks, send_clicks, s
     # Get the user input based on what triggered the callback
     if trigger_id in suggestion_map:
         user_input = suggestion_map[trigger_id]
+        logger.info(f"User selected suggestion button: {trigger_id}")
     else:
         user_input = input_value
+        logger.info(f"User typed input: {user_input[:50]}...")
     
     if not user_input:
+        logger.warning("Empty user input received, ignoring")
         return [no_update] * 8
+    
+    logger.info(f"Processing user query: '{user_input[:100]}{'...' if len(user_input) > 100 else ''}'")
     
     # Create user message with user info
     user_initial = user_info.get("initial", "Y") if user_info else "Y"
@@ -402,6 +896,10 @@ def get_model_response(trigger_data, current_messages, chat_history):
     if not user_input:
         return dash.no_update, dash.no_update, dash.no_update, dash.no_update
     
+    logger.info("=" * 60)
+    logger.info("PROCESSING GENIE QUERY")
+    logger.info(f"Query: {user_input[:100]}{'...' if len(user_input) > 100 else ''}")
+    
     try:
         headers = request.headers
         user_token = headers.get('X-Forwarded-Access-Token')
@@ -411,13 +909,32 @@ def get_model_response(trigger_data, current_messages, chat_history):
         if chat_history and len(chat_history) > 0:
             conversation_id = chat_history[0].get("conversation_id")
         
-        conversation_id, response = genie_query(user_input, user_token, GENIE_SPACE_ID, conversation_id)
+        if conversation_id:
+            logger.info(f"Continuing conversation: {conversation_id}")
+        else:
+            logger.info("Starting new conversation")
+        
+        logger.info(f"Calling Genie API with space_id: {GENIE_SPACE_ID}")
+        conversation_id, response = genie_query(user_input, GENIE_SPACE_ID, conversation_id)
+        logger.info(f"Genie API call successful. Conversation ID: {conversation_id}")
 
         # Store the conversation_id and message_id in chat history
         message_id = response.get("message_id")
+        logger.info(f"Message ID: {message_id}")
+        
         if chat_history and len(chat_history) > 0:
             chat_history[0]["conversation_id"] = conversation_id
             chat_history[0]["last_message_id"] = message_id
+        
+        # Log response components
+        has_text = bool(response.get("text_response"))
+        has_sql = bool(response.get("sql_query"))
+        has_data = bool(response.get("dataframe") is not None)
+        logger.info(f"Response contains - Text: {has_text}, SQL: {has_sql}, Data: {has_data}")
+        
+        if has_data:
+            df = response.get("dataframe")
+            logger.info(f"Data shape: {df.shape[0]} rows x {df.shape[1]} columns")
 
         # Extract all parts of the response
         text_response = response.get("text_response")
@@ -630,7 +1147,6 @@ def get_model_response(trigger_data, current_messages, chat_history):
     [Output("sidebar", "className"),
      Output("new-chat-button", "style"),
      Output("sidebar-new-chat-button", "style"),
-     Output("logo-container", "className"),
      Output("nav-left", "className"),
      Output("left-component", "className"),
      Output("main-content", "className")],
@@ -643,12 +1159,12 @@ def toggle_sidebar(n_clicks, current_sidebar_class, current_left_component_class
     if n_clicks:
         if "sidebar-open" in current_sidebar_class:
             # Sidebar is closing
-            return "sidebar", {"display": "flex"}, {"display": "none"}, "logo-container", "nav-left", "left-component", "main-content"
+            return "sidebar", {"display": "flex"}, {"display": "none"}, "nav-left", "left-component", "main-content"
         else:
             # Sidebar is opening
-            return "sidebar sidebar-open", {"display": "none"}, {"display": "flex"}, "logo-container logo-container-open", "nav-left nav-left-open", "left-component left-component-open", "main-content main-content-shifted"
+            return "sidebar sidebar-open", {"display": "none"}, {"display": "flex"}, "nav-left nav-left-open", "left-component left-component-open", "main-content main-content-shifted"
     # Initial state
-    return current_sidebar_class, {"display": "flex"}, {"display": "none"}, "logo-container", "nav-left", "left-component", current_main_content_class
+    return current_sidebar_class, {"display": "flex"}, {"display": "none"}, "nav-left", "left-component", current_main_content_class
 
 # Add callback for chat item selection
 @app.callback(
@@ -826,7 +1342,12 @@ def handle_feedback(thumbs_up_clicks, thumbs_down_clicks, btn_id):
     try:
         headers = request.headers
         user_token = headers.get('X-Forwarded-Access-Token')
-        success = send_feedback(conversation_id, message_id, rating, user_token, GENIE_SPACE_ID)
+        logger.info(f"Sending {rating} feedback for message {message_id}")
+        success = send_feedback(conversation_id, message_id, rating, GENIE_SPACE_ID)
+        if success:
+            logger.info("Feedback sent successfully")
+        else:
+            logger.error("Failed to send feedback")
         if success:
             if is_positive:
                 return "Thanks for your feedback!", "thumbs-up-button active", "thumbs-down-button"
